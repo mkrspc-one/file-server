@@ -60,10 +60,10 @@ const integrationSchema = new mongoose.Schema({
         maxlength: 500,
         default: ''
     },
-    // Base URL of the external API endpoint that receives payloads
+    // Base URL of the external API endpoint that receives payloads.
+    // Absent means inbound-only: it can pull with a key but never receives anything.
     baseUrl: {
         type: String,
-        required: [true, 'Integration base URL is required'],
         trim: true,
         maxlength: 2048
     },

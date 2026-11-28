@@ -67,6 +67,25 @@ const assertCanManage = (req, integration) => {
     }
 };
 
+const MAX_LIST_FILES = 5000;
+let listLimit = MAX_LIST_FILES;
+export const setListLimit = (n) => { listLimit = n ?? MAX_LIST_FILES; };
+
+const recordInboundStats = async (integration, denied) => {
+    integration.inboundStats.totalRequests += 1;
+    if (denied) integration.inboundStats.deniedRequests += 1;
+    integration.inboundStats.lastRequestAt = new Date();
+    try { await integration.save(); } catch { /* stats are best-effort */ }
+};
+
+const sendSigned = (res, integration, response) => {
+    const body = JSON.stringify(response);
+    const timestamp = Date.now().toString();
+    res.set('X-FSOne-Timestamp', timestamp);
+    res.set('X-FSOne-Signature', signPayload(integration.signingSecret, timestamp, body));
+    res.status(200).type('application/json').send(body);
+};
+
 const integrationController = {
 
     /**
@@ -92,15 +111,16 @@ const integrationController = {
             });
         }
 
-        // SSRF / safety validation happens before anything is persisted
-        await validateExternalUrl(baseUrl);
+        // SSRF / safety validation happens before anything is persisted;
+        // no baseUrl means inbound-only (pull with a key, never delivers)
+        if (baseUrl) await validateExternalUrl(baseUrl);
 
         const signingSecret = Integration.generateSigningSecret();
 
         const integration = await Integration.create({
             name,
             description,
-            baseUrl,
+            baseUrl: baseUrl || undefined,
             apiKey: apiKey || null,
             apiKeyHeader: apiKeyHeader || 'X-Api-Key',
             scope,
@@ -117,7 +137,9 @@ const integrationController = {
 
         res.status(201).json({
             success: true,
-            message: 'Integration registered. Verify the endpoint before sending files.',
+            message: baseUrl
+                ? 'Integration registered. Verify the endpoint before sending files.'
+                : 'Inbound-only integration registered. Issue an inbound key and set grants to let an external app pull files.',
             integration: integration.toJSON(),
             // Shown exactly once so the receiver can be configured to verify signatures
             signingSecret
@@ -229,6 +251,10 @@ const integrationController = {
         const integration = await loadIntegration(req.params.integrationId, {withSecrets: true});
         assertCanManage(req, integration);
 
+        if (!integration.baseUrl) {
+            throw new AppError('This integration is inbound-only (no baseUrl) and cannot be verified', 400);
+        }
+
         if (integration.status === INTEGRATION_STATUSES.DISABLED) {
             return res.status(400).json({
                 success: false,
@@ -293,6 +319,10 @@ const integrationController = {
         const {filePath, includeContent = false, event = 'file.export'} = req.body;
 
         const integration = await loadIntegration(req.params.integrationId, {withSecrets: true});
+
+        if (!integration.baseUrl) {
+            throw new AppError('This integration is inbound-only (no baseUrl) and cannot send files', 400);
+        }
 
         if (integration.status === INTEGRATION_STATUSES.DISABLED) {
             return res.status(403).json({success: false, message: 'Integration is disabled'});
@@ -507,7 +537,11 @@ const integrationController = {
             logger.warn('Inbound integration request with unknown key', {ip: req.ip});
             throw new AppError('Invalid inbound API key', 401);
         }
-        if (integration.status !== INTEGRATION_STATUSES.VERIFIED) {
+        // An inbound-only integration has no endpoint to verify, so it works while not disabled
+        const usable = integration.baseUrl
+            ? integration.status === INTEGRATION_STATUSES.VERIFIED
+            : integration.status !== INTEGRATION_STATUSES.DISABLED;
+        if (!usable) {
             throw new AppError('Integration is not verified or has been disabled', 403);
         }
 
@@ -534,12 +568,7 @@ const integrationController = {
         const filePath = String(req.query.path || '');
         const wantContent = req.query.content === 'true';
 
-        const recordInbound = async (denied) => {
-            integration.inboundStats.totalRequests += 1;
-            if (denied) integration.inboundStats.deniedRequests += 1;
-            integration.inboundStats.lastRequestAt = new Date();
-            try { await integration.save(); } catch { /* stats are best-effort */ }
-        };
+        const recordInbound = (denied) => recordInboundStats(integration, denied);
 
         if (!integration.grantsPath(filePath)) {
             await recordInbound(true);
@@ -595,11 +624,59 @@ const integrationController = {
 
         await recordInbound(false);
 
-        const body = JSON.stringify(response);
-        const timestamp = Date.now().toString();
-        res.set('X-FSOne-Timestamp', timestamp);
-        res.set('X-FSOne-Signature', signPayload(integration.signingSecret, timestamp, body));
-        res.status(200).type('application/json').send(body);
+        sendSigned(res, integration, response);
+    }),
+
+    /**
+     * @desc    List every file (not directory) under a granted folder,
+     *          recursively, that the integration owner can read. Signed like
+     *          externalGetFile.
+     * @route   GET /api/v1/integrations/external/list?path=/folder
+     * @access  External (inbound API key)
+     */
+    externalListFiles: asyncHandler(async (req, res) => {
+        const integration = req.integration;
+        const owner = req.integrationOwner;
+        const folder = String(req.query.path || '');
+
+        if (!integration.grantsPath(folder)) {
+            await recordInboundStats(integration, true);
+            throw new AppError('Path is not covered by this integration\'s grants', 403);
+        }
+
+        const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const prefix = folder === '/' ? '^/' : `^${escaped}/`;
+
+        const found = await File.findWithReadPermission(
+            {type: {$ne: 'directory'}, filePath: {$regex: prefix}},
+            owner._id.toString(),
+            owner.roles || []
+        )
+            .select('fileName filePath type mimeType size updatedAt')
+            .sort({filePath: 1})
+            .limit(listLimit + 1)
+            .lean();
+
+        const truncated = found.length > listLimit;
+        const files = found.slice(0, listLimit).map(f => ({
+            fileName: f.fileName,
+            filePath: f.filePath,
+            fileType: f.type,
+            mimeType: f.mimeType,
+            size: f.size,
+            updatedAt: f.updatedAt
+        }));
+
+        await recordInboundStats(integration, false);
+
+        sendSigned(res, integration, {
+            success: true,
+            integration: {id: integration.id, name: integration.name},
+            path: folder,
+            count: files.length,
+            truncated,
+            files
+        });
     })
 };
 

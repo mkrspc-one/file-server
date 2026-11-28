@@ -708,10 +708,9 @@ export const integrationSchemas = {
                 'any.required': 'Integration name is required'
             }),
         description: Joi.string().max(500).allow('').default(''),
-        baseUrl: Joi.string().uri({scheme: ['https', 'http']}).max(2048).required()
+        baseUrl: Joi.string().uri({scheme: ['https', 'http']}).max(2048)
             .messages({
-                'string.uri': 'Integration URL must be a valid HTTP(S) URL',
-                'any.required': 'Integration URL is required'
+                'string.uri': 'Integration URL must be a valid HTTP(S) URL'
             }),
         apiKey: Joi.string().max(500).allow(null, ''),
         apiKeyHeader: Joi.string().pattern(/^[A-Za-z0-9-]+$/).max(100).default('X-Api-Key')
@@ -767,6 +766,11 @@ export const integrationSchemas = {
         path: Joi.filePath().required()
             .messages({'any.required': 'path query parameter is required'}),
         content: Joi.string().valid('true', 'false').default('false')
+    }),
+
+    externalListQuery: Joi.object({
+        path: Joi.filePath().required()
+            .messages({'any.required': 'path query parameter is required'})
     })
 };
 

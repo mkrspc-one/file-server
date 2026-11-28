@@ -10,6 +10,7 @@ const router = Router();
 router.validRoutes = [
     '/api/v1/integrations',                              // List / create integrations
     '/api/v1/integrations/external/files',               // Inbound file pull (API-key auth)
+    '/api/v1/integrations/external/list',                // Inbound folder listing (API-key auth)
     '/api/v1/integrations/:integrationId',               // Get / update / delete
     '/api/v1/integrations/:integrationId/verify',        // Verification handshake
     '/api/v1/integrations/:integrationId/rotate-secret', // Signing secret rotation
@@ -31,6 +32,18 @@ router.get('/external/files',
     validateRequest(integrationSchemas.externalFileQuery, 'query'),
     integrationController.verifyIntegrationKey,
     integrationController.externalGetFile
+);
+
+/**
+ * @route   GET /api/v1/integrations/external/list?path=/folder
+ * @desc    External apps list the files under a granted folder (recursive,
+ *          readable by the owner only). Signed like /external/files.
+ * @access  External (inbound API key)
+ */
+router.get('/external/list',
+    validateRequest(integrationSchemas.externalListQuery, 'query'),
+    integrationController.verifyIntegrationKey,
+    integrationController.externalListFiles
 );
 
 // All remaining integration routes require authentication

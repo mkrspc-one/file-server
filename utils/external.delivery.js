@@ -185,6 +185,9 @@ const buildHeaders = (integration, rawBody, event) => {
  * @returns {Promise<{success: boolean, httpStatus: number|null, error: string|null, durationMs: number, data: any}>}
  */
 export const deliverPayload = async (integration, payload, {event = 'file.export'} = {}) => {
+    if (!integration.baseUrl) {
+        throw new AppError('This integration is inbound-only (no baseUrl) and cannot deliver anything', 400);
+    }
     // Re-validate the URL at send time — DNS may have changed since registration
     await validateExternalUrl(integration.baseUrl);
 
@@ -247,6 +250,9 @@ export const deliverPayload = async (integration, payload, {event = 'file.export
  * @returns {Promise<{verified: boolean, error: string|null}>}
  */
 export const sendVerificationChallenge = async (integration) => {
+    if (!integration.baseUrl) {
+        throw new AppError('This integration is inbound-only (no baseUrl) and cannot be verified', 400);
+    }
     const challenge = crypto.randomBytes(24).toString('hex');
     const payload = {
         type: 'verification',
