@@ -1,4 +1,5 @@
 import User from '../models/user.model.js';
+import {defineStat} from './stats.controller.js';
 import {Connection} from '../models/user.model.js';
 import File from '../models/file.model.js';
 import Group, {GROUP_ROLES, GROUP_ROLE_HIERARCHY} from '../models/group.model.js';
@@ -1485,6 +1486,19 @@ const userController = {
                 }))
             };
 
+            // Sign-ups for each of the last 30 days (UTC), every day present, for the admin page's chart. Read only.
+            const signupsSince = new Date(Date.now() - 29 * 86400000);
+            signupsSince.setUTCHours(0, 0, 0, 0);
+            const signupsFound = await User.aggregate([
+                {$match: {createdAt: {$gte: signupsSince}}},
+                {$group: {_id: {$dateToString: {format: '%Y-%m-%d', date: '$createdAt'}}, count: {$sum: 1}}}
+            ]);
+            const signupsByDay = new Map(signupsFound.map((entry) => [entry._id, entry.count]));
+            stats.signups = Array.from({length: 30}, (_, index) => {
+                const day = new Date(signupsSince.getTime() + index * 86400000).toISOString().slice(0, 10);
+                return {day, count: signupsByDay.get(day) || 0};
+            });
+
             stats.activity = {
                 metrics: activityMetrics.map(item => ({
                     type: item._id.method,
@@ -2467,3 +2481,8 @@ const userController = {
 
 export {userController, formatUserResponse, formatPublicUserResponse};
 export default userController;
+
+defineStat({
+    id: 'users.signups', label: 'Sign-ups', about: 'New accounts, by the day they were made.', model: () => User, at: 'createdAt',
+    owner: null, access: 'admin', measures: {signups: {count: true}}, groups: {role: 'roles'}, chart: 'line'
+});

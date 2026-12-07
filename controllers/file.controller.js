@@ -1,4 +1,5 @@
 import File from '../models/file.model.js';
+import {defineStat} from './stats.controller.js';
 import Comment from '../models/comment.model.js';
 import Group from '../models/group.model.js';
 import User, {Connection} from '../models/user.model.js';
@@ -682,6 +683,73 @@ async function applyGroupMemberPermissions(filePath) {
  * Simplified File Controller
  * Handles file operations with single-document-per-file approach
  */
+// Storage charts: bytes counted as the stats do (a file's size plus its saved versions).
+const STORAGE_KINDS = ['Images', 'Video', 'Audio', 'Documents', 'Text and code', 'Archives', 'Other'];
+const FILE_SIZE_FIELD = {
+    $add: [
+        {$ifNull: ['$size', 0]},
+        {$sum: {$map: {input: {$ifNull: ['$versionHistory', []]}, as: 'v', in: {$ifNull: ['$$v.size', 0]}}}}
+    ]
+};
+const kindMatches = (pattern) => ({$regexMatch: {input: {$ifNull: ['$mimeType', '']}, regex: pattern, options: 'i'}});
+const STORAGE_KIND_FIELD = {
+    $switch: {
+        branches: [
+            {case: kindMatches('^image/'), then: 'Images'},
+            {case: kindMatches('^video/'), then: 'Video'},
+            {case: kindMatches('^audio/'), then: 'Audio'},
+            {case: kindMatches('zip|gzip|x-tar|x-7z|rar|compress'), then: 'Archives'},
+            {case: kindMatches('pdf|msword|officedocument|opendocument|rtf'), then: 'Documents'},
+            {case: kindMatches('^text/|json|javascript|xml|yaml|x-sh'), then: 'Text and code'}
+        ],
+        default: 'Other'
+    }
+};
+const SIZE_EDGES = [0, 1024, 10240, 102400, 1048576, 10485760, 104857600];
+const SIZE_LABELS = ['Under 1 KB', '1-10 KB', '10-100 KB', '100 KB-1 MB', '1-10 MB', '10-100 MB', 'Over 100 MB'];
+
+// Bytes and file counts by kind for one person's files, every kind present in a fixed order.
+const storageByKind = async (ownerId) => {
+    const found = await File.aggregate([
+        {$match: {owner: new mongoose.Types.ObjectId(ownerId), type: {$ne: 'directory'}}},
+        {$group: {_id: STORAGE_KIND_FIELD, files: {$sum: 1}, bytes: {$sum: FILE_SIZE_FIELD}}}
+    ]);
+    return STORAGE_KINDS.map((kind) => {
+        const entry = found.find((item) => item._id === kind);
+        return {kind, files: entry?.files || 0, bytes: entry?.bytes || 0};
+    });
+};
+
+// Regular files made on each of the last 30 days (UTC), every day present.
+const uploadsPerDay = async () => {
+    const since = new Date(Date.now() - 29 * 86400000);
+    since.setUTCHours(0, 0, 0, 0);
+    const found = await File.aggregate([
+        {$match: {type: {$ne: 'directory'}, createdAt: {$gte: since}}},
+        {$group: {_id: {$dateToString: {format: '%Y-%m-%d', date: '$createdAt'}}, files: {$sum: 1}, bytes: {$sum: FILE_SIZE_FIELD}}}
+    ]);
+    const byDay = new Map(found.map((entry) => [entry._id, entry]));
+    return Array.from({length: 30}, (_, index) => {
+        const day = new Date(since.getTime() + index * 86400000).toISOString().slice(0, 10);
+        return {day, files: byDay.get(day)?.files || 0, bytes: byDay.get(day)?.bytes || 0};
+    });
+};
+
+// Regular files in seven size buckets, every bucket present.
+const fileSizeHistogram = async () => {
+    const found = await File.aggregate([
+        {$match: {type: {$ne: 'directory'}}},
+        {$addFields: {fileSize: FILE_SIZE_FIELD}},
+        {$bucket: {groupBy: '$fileSize', boundaries: SIZE_EDGES, default: 'over', output: {count: {$sum: 1}}}}
+    ]);
+    return SIZE_LABELS.map((label, index) => ({
+        label,
+        min: SIZE_EDGES[index],
+        max: index < SIZE_EDGES.length - 1 ? SIZE_EDGES[index + 1] : null,
+        count: found.find((entry) => entry._id === (index < SIZE_EDGES.length - 1 ? SIZE_EDGES[index] : 'over'))?.count || 0
+    }));
+};
+
 const fileController = {
     /**
      * @desc    Get file system health status
@@ -3034,6 +3102,7 @@ const fileController = {
                         maxSize: sizeData.maxSize || 0,
                         minSize: sizeData.minSize || 0
                     },
+                    myStorage: await storageByKind(userId),
                     meta: {
                         isAdmin: false,
                         generatedAt: new Date().toISOString()
@@ -3281,6 +3350,9 @@ const fileController = {
                     timeframe: '7 days',
                     topUsers: stats.userStats.slice(0, 5)
                 },
+                myStorage: await storageByKind(userId),
+                uploadsPerDay: await uploadsPerDay(),
+                sizeHistogram: await fileSizeHistogram(),
                 meta: {
                     isAdmin: true,
                     generatedAt: new Date().toISOString()
@@ -4433,3 +4505,8 @@ async function cascadeChildPaths(oldDirPath, newDirPath) {
 
 export {fileController, yjsService, normalizeFilePath};
 export default fileController;
+
+defineStat({
+    id: 'files.added', label: 'Files added', about: 'Files and folders made, with the bytes they hold.', model: () => File, at: 'createdAt',
+    owner: 'owner', access: 'both', measures: {files: {count: true}, bytes: {sum: 'size'}}, groups: {type: 'type'}, chart: 'column'
+});

@@ -223,14 +223,16 @@ class Server {
             {default: appRouter},
             {default: fileRouter},
             {default: cacheRouter},
-            {default: integrationRouter}
+            {default: integrationRouter},
+            {default: statsRouter}
         ] = await Promise.all([
             import('./routes/auth.routes.js'),
             import('./routes/user.routes.js'),
             import('./routes/app.routes.js'),
             import('./routes/file.routes.js'),
             import('./routes/cache.routes.js'),
-            import('./routes/integration.routes.js')
+            import('./routes/integration.routes.js'),
+            import('./routes/stats.routes.js')
         ]);
 
         appMiddleware.registerRoutes([
@@ -240,7 +242,8 @@ class Server {
             ...userRouter.validRoutes,
             ...fileRouter.validRoutes,
             ...cacheRouter.validRoutes,
-            ...integrationRouter.validRoutes
+            ...integrationRouter.validRoutes,
+            ...statsRouter.validRoutes
         ]);
 
         // Apply route validation middleware specifically to /api routes
@@ -252,6 +255,7 @@ class Server {
         this.app.use('/api/v1/files', fileRouter);
         this.app.use('/api/v1/cache', cacheRouter);
         this.app.use('/api/v1/integrations', integrationRouter);
+        this.app.use('/api/v1/stats/series', statsRouter);
         this.app.use('/api/v1', appRouter);
 
         // Handle undefined routes
